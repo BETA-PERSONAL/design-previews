@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paste Probe</title>
+<meta name="claude:search" content="A small tool that shows exactly what a browser puts on the clipboard when you copy part of a web page. Paste into the box and it reports whether the copied HTML keeps the line-break style, how many line breaks survive, and shows the raw HTML. Includes a sample block to copy for a quick test.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one narrow column; sample, paste box, verdict, raw output, top to bottom. */
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --fg: #1d2330; --muted: #5d6677;
+  --line: #d9dde5; --accent: #2b5fd9; --good: #1f7a45; --bad: #b3261e;
+  --sans: "Inter", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12151c; --panel: #1a1f29; --fg: #e6e9f0; --muted: #98a1b3;
+  --line: #2c3342; --accent: #7aa2ff; --good: #5fcf8a; --bad: #ff8a80; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12151c; --panel: #1a1f29; --fg: #e6e9f0; --muted: #98a1b3;
+  --line: #2c3342; --accent: #7aa2ff; --good: #5fcf8a; --bad: #ff8a80; color-scheme: dark }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--sans); }
+[hidden] { display: none !important; }
+main { max-width: 40rem; margin: 0 auto; padding-block: 1.5rem 3rem;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 1.25rem; }
+h1 { font-size: 1.35rem; margin: 0; text-wrap: balance; }
+p { margin: 0; color: var(--muted); }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; display: grid; gap: .6rem; min-width: 0; }
+.label { font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.sample { white-space: pre-wrap; border-left: 3px solid var(--accent); padding-left: .75rem; }
+#box { min-height: 5rem; border: 1px dashed var(--accent); border-radius: 8px; padding: .75rem; color: var(--muted); outline: none; }
+#box:focus-visible { border-style: solid; }
+.verdict { font-weight: 600; font-size: 1.05rem; }
+.ok { color: var(--good); } .no { color: var(--bad); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem .9rem; margin: 0; font-variant-numeric: tabular-nums; }
+dt { color: var(--muted); } dd { margin: 0; }
+pre { margin: 0; max-height: 18rem; overflow: auto; font: 12px/1.45 var(--mono); background: var(--bg); padding: .6rem; border-radius: 6px; white-space: pre-wrap; word-break: break-all; }
+button { font: inherit; padding: .5rem .9rem; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: var(--panel); justify-self: start; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+</style>
+</head><body>
+
+<main>
+  <h1>Paste Probe</h1>
+  <p>Copy some text from a web page (an X post in Safari, or the sample below), then paste it into the dashed box. The page shows the HTML the browser put on the clipboard.</p>
+
+  <section>
+    <div class="label">Sample to copy (line breaks kept by CSS, like X)</div>
+    <div class="sample"><span>第七章：车票上的法蒂玛
+
+晚上最后一班火车，从卡萨布兰卡开往菲斯。
+
+刚买好票，抬头一看电子看板：晚点半小时。</span></div>
+  </section>
+
+  <section>
+    <div class="label">Paste here</div>
+    <div id="box" contenteditable="true" role="textbox" aria-label="Paste here">Tap, then Paste</div>
+  </section>
+
+  <section id="result" hidden>
+    <div class="verdict" id="verdict"></div>
+    <dl>
+      <dt>HTML on clipboard</dt><dd id="hasHtml"></dd>
+      <dt>white-space style</dt><dd id="ws"></dd>
+      <dt>Line breaks in HTML text</dt><dd id="nlHtml"></dd>
+      <dt>Line breaks in plain text</dt><dd id="nlPlain"></dd>
+      <dt>Clipboard types</dt><dd id="types"></dd>
+    </dl>
+    <button id="copy" type="button">Copy report</button>
+    <div class="label">Raw HTML (first 4,000 characters)</div>
+    <pre id="raw"></pre>
+  </section>
+</main>
+
+<script>
+let report = '';
+const $ = id => document.getElementById(id);
+$('box').addEventListener('paste', e => {
+  e.preventDefault();
+  const cd = e.clipboardData;
+  const html = cd.getData('text/html') || '';
+  const plain = cd.getData('text/plain') || '';
+  const wsMatches = [...html.matchAll(/white-space\s*:\s*([a-z-]+)/gi)].map(m => m[1].toLowerCase());
+  const keeps = wsMatches.filter(v => ['pre', 'pre-wrap', 'pre-line', 'break-spaces'].includes(v));
+  let textNl = 0;
+  if (html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const w = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) if (w.currentNode.data.trim()) textNl += (w.currentNode.data.match(/\n/g) || []).length;
+  }
+  const plainNl = (plain.match(/\n/g) || []).length;
+  let verdict, cls;
+  if (!html) { verdict = 'No HTML on the clipboard: only plain text. HappyNotes would paste the plain text as is.'; cls = 'no'; }
+  else if (keeps.length) { verdict = 'Good: the HTML carries a line-break style. The planned fix (#217) will work here.'; cls = 'ok'; }
+  else if (textNl) { verdict = 'Line breaks are in the HTML, but no style says to keep them. The planned fix will not catch this.'; cls = 'no'; }
+  else { verdict = 'No line breaks survive in the HTML text.'; cls = 'no'; }
+  $('verdict').textContent = verdict; $('verdict').className = 'verdict ' + cls;
+  $('hasHtml').textContent = html ? html.length.toLocaleString() + ' characters' : 'none';
+  $('ws').textContent = wsMatches.length ? [...new Set(wsMatches)].join(', ') : 'none';
+  $('nlHtml').textContent = textNl;
+  $('nlPlain').textContent = plainNl;
+  $('types').textContent = [...cd.types].join(', ') || 'none';
+  $('raw').textContent = html ? html.slice(0, 4000) : '(none)';
+  $('box').textContent = plain.slice(0, 300) || 'Pasted';
+  report = [navigator.userAgent, 'verdict: ' + verdict, 'white-space: ' + ($('ws').textContent),
+    'newlines html/plain: ' + textNl + '/' + plainNl, 'types: ' + $('types').textContent,
+    '--- html ---', html.slice(0, 4000)].join('\n');
+  $('result').hidden = false;
+});
+$('copy').addEventListener('click', () => {
+  navigator.clipboard.writeText(report).then(
+    () => { $('copy').textContent = 'Copied'; },
+    () => { const r = document.createRange(); r.selectNodeContents($('raw')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); $('copy').textContent = 'Selected; copy it'; });
+});
+</script>
+</body></html>
